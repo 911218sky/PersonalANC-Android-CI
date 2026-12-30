@@ -526,7 +526,8 @@ jobs:
             echo "avd: FAIL (not created)"
             echo "sdk root set: $([ -n "$ANDROID_SDK_ROOT" ] && echo yes || echo no)"
             ls "$ANDROID_HOME/system-images" 2>/dev/null || echo "no system-images dir"
-            grep -iE "error|warning" "$RUNNER_TEMP/avdmanager.log" | head -3 || true
+            tail -5 "$RUNNER_TEMP/avdmanager.log" || true
+            ls "$HOME/.android/avd" 2>/dev/null || echo "no avd home dir"
             exit 1
           fi
           echo "avd: created"
