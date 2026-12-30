@@ -232,6 +232,7 @@ jobs:
             echo "system image (API ${API_LEVEL}): PASS (cache, $((SECONDS-START))s)"
           else
             rm -rf "$HOME/ci-cache/android/system-images/android-${API_LEVEL}"
+            yes | "$SDKMANAGER" --sdk_root="$HOME/ci-cache/android" --licenses > /dev/null 2>&1 || true
             if yes | "$SDKMANAGER" --sdk_root="$HOME/ci-cache/android" \
                  "system-images;android-${API_LEVEL};google_apis;x86_64" \
                  > "$RUNNER_TEMP/sdkmanager-sysimg.log" 2>&1; then
