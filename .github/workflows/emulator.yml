@@ -174,9 +174,15 @@ jobs:
             echo "system image (API ${API_LEVEL}): FAIL"
             exit 1
           fi
+          # No pixel_6 device definition ships with cmdline-tools; create a
+          # plain AVD and set Pixel 6 display specs (1080x2400, 420dpi).
           echo "no" | "$AVDMANAGER" create avd --force --name ci-avd \
             --package "system-images;android-${API_LEVEL};google_apis;x86_64" \
-            --device "$PROFILE" > "$RUNNER_TEMP/avdmanager.log" 2>&1
+            > "$RUNNER_TEMP/avdmanager.log" 2>&1
+          AVD_CONFIG="$HOME/.android/avd/ci-avd.avd/config.ini"
+          if [ -f "$AVD_CONFIG" ]; then
+            printf "hw.lcd.width=1080\nhw.lcd.height=2400\nhw.lcd.density=420\n" >> "$AVD_CONFIG"
+          fi
           if [ ! -d "$HOME/.android/avd/ci-avd.avd" ]; then
             echo "avd: FAIL (not created)"
             exit 1
