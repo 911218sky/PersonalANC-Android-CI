@@ -1,0 +1,179 @@
+# Scheduled cache housekeeping. The ONLY scheduled workflow in this
+# repository: it never checks out the private source, uses no deploy
+# key, and runs no project code. See README.md security rule 1.
+name: Cache cleanup
+
+"on":
+  schedule:
+    - cron: "23 4 * * 0" # Sunday 04:23 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "List what would be deleted without deleting"
+        required: true
+        default: true
+        type: boolean
+
+# Deleting cache entries needs actions: write. This is the only job in
+# the repository with a write permission; it has no contents access.
+permissions:
+  actions: write
+  contents: none
+
+concurrency:
+  group: cache-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Trim Actions cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Trim cache entries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+          from datetime import datetime, timezone
+
+          repo = os.environ["GH_REPO"]
+          dry_run = os.environ.get("DRY_RUN", "true") == "true"
+          GIB = 1024 ** 3
+          TARGET = 6 * GIB
+          TRIM_TRIGGER = 7 * GIB
+          KEEP = {"deps": 2, "wrapper": 1}
+          MAX_DELETE = 50
+
+          def gh(*args):
+              return subprocess.run(
+                  ["gh", "api", *args], capture_output=True, text=True
+              )
+
+          r = gh("--paginate", f"repos/{repo}/actions/caches?per_page=100",
+                 "--jq", ".actions_caches[]")
+          if r.returncode != 0:
+              print("cache list: FAIL")
+              sys.exit(1)
+          entries = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+          now = datetime.now(timezone.utc)
+
+          def parse(ts):
+              return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+          def group_of(key):
+              if key.startswith("panc-v1-deps-"):
+                  return "deps"
+              if key.startswith("panc-v1-wrapper-"):
+                  return "wrapper"
+              m = re.match(r"panc-v1-sysimg-.*-api(\d+)-", key)
+              if m:
+                  return f"sysimg-api{m.group(1)}"
+              return "other"
+
+          for e in entries:
+              e["_group"] = group_of(e["key"])
+              e["_created"] = parse(e["created_at"])
+              e["_accessed"] = parse(e["last_accessed_at"])
+              e["_age_days"] = (now - e["_accessed"]).total_seconds() / 86400
+
+          total = sum(e["size_in_bytes"] for e in entries)
+          print(f"cache entries: {len(entries)} total={total / 1048576:.0f}MiB "
+                f"target-pct={total / TARGET * 100:.0f}% dry-run={str(dry_run).lower()}")
+
+          # Protected: newest KEEP per group, anything accessed <24h ago.
+          protected = set()
+          groups = {}
+          for e in entries:
+              groups.setdefault(e["_group"], []).append(e)
+          for name, items in groups.items():
+              keep = KEEP.get(name, 1 if name.startswith("sysimg-") else 0)
+              for e in sorted(items, key=lambda x: x["_created"], reverse=True)[:keep]:
+                  protected.add(e["id"])
+          for e in entries:
+              if e["_age_days"] < 1:
+                  protected.add(e["id"])
+
+          candidates = []  # (entry, reason)
+          seen = set()
+
+          def add(e, reason):
+              if e["id"] not in protected and e["id"] not in seen:
+                  candidates.append((e, reason))
+                  seen.add(e["id"])
+
+          for e in entries:  # pull-ref leftovers should not exist here
+              if e.get("ref", "").startswith("refs/pull/") and e["_age_days"] > 1:
+                  add(e, "pull-ref")
+          for name, items in groups.items():  # over-keep old entries
+              keep = KEEP.get(name, 1 if name.startswith("sysimg-") else 0)
+              for e in sorted(items, key=lambda x: x["_created"], reverse=True)[keep:]:
+                  if name != "other":
+                      add(e, "over-keep")
+          for e in entries:  # stale unknown entries
+              if e["_group"] == "other" and e["_age_days"] > 7:
+                  add(e, "stale-other")
+          projected = total - sum(e["size_in_bytes"] for e, _ in candidates)
+          if projected > TRIM_TRIGGER:  # LRU trim down to target
+              rest = [e for e in entries
+                      if e["id"] not in protected and e["id"] not in seen]
+              for e in sorted(rest, key=lambda x: x["_accessed"]):
+                  if projected <= TARGET:
+                      break
+                  add(e, "trim")
+                  projected -= e["size_in_bytes"]
+
+          deferred = max(0, len(candidates) - MAX_DELETE)
+          candidates = candidates[:MAX_DELETE]
+          projected = total - sum(e["size_in_bytes"] for e, _ in candidates)
+          for e, reason in candidates:
+              key_hash = e["key"].rsplit("-", 1)[-1][:12]
+              print(f"delete candidate: group={e['_group']} key-hash={key_hash} "
+                    f"size={e['size_in_bytes'] / 1048576:.0f}MiB "
+                    f"age-days={e['_age_days']:.0f} reason={reason}")
+
+          deleted = already_gone = failed = 0
+          deleted_bytes = 0
+          if not dry_run:
+              for e, _ in candidates:
+                  r = gh("-X", "DELETE", f"repos/{repo}/actions/caches/{e['id']}")
+                  if r.returncode == 0:
+                      deleted += 1
+                      deleted_bytes += e["size_in_bytes"]
+                  elif "404" in r.stderr or "Not Found" in r.stderr:
+                      already_gone += 1
+                  else:
+                      failed += 1
+          remaining = total - deleted_bytes if not dry_run else projected
+          print(f"deleted: {deleted} ({deleted_bytes / 1048576:.0f}MiB) "
+                f"already-gone: {already_gone} failed: {failed} deferred: {deferred}")
+          print(f"remaining total={remaining / 1048576:.0f}MiB "
+                f"target-pct={remaining / TARGET * 100:.0f}%")
+          if remaining > TARGET:
+              print("cache cleanup: over-target (protected entries kept)")
+          if failed and remaining > TRIM_TRIGGER:
+              print("cache cleanup: FAIL")
+              sys.exit(1)
+          print("cache cleanup: PASS")
+          PY
+
+      # Public information only: latest system image revisions, so a
+      # maintainer can decide whether to bump the SYSIMG_REVISION pins
+      # in emulator.yml/full.yml. Never fails the cleanup job.
+      - name: Report latest system image revisions
+        continue-on-error: true
+        shell: bash
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          LIST="$("$SDKMANAGER" --list 2>/dev/null || true)"
+          OUT="sysimg latest revisions:"
+          for api in 26 30 34 36; do
+            REV="$(echo "$LIST" | grep -E "system-images;android-${api};google_apis;x86_64" \
+              | head -n 1 | awk -F'|' '{gsub(/ /,"",$2); print $2}')"
+            OUT="${OUT} ${api}=${REV:-unknown}"
+          done
+          echo "$OUT"

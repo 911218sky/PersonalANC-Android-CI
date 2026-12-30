@@ -50,12 +50,12 @@ jobs:
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           fetch-depth: 1
-          # The private repo uses no Git LFS today (no lfs filters in its
-          # .gitattributes; checked-in binaries are plain git objects).
-          # Keep this explicit: if the private repo ever adopts LFS, flip
-          # every checkout to `lfs: true` in the same change set, or
-          # checkout yields pointer files and the build fails opaquely
-          # (a binary sanity step in the build workflows names it).
+          # The private repo tracks documentation PDFs with Git LFS;
+          # no build input is an LFS file, and builds/docs never read the
+          # PDFs, so checkout skips LFS on purpose (README rule 7). If a
+          # build binary ever becomes an LFS file, flip every checkout to
+          # `lfs: true` in the same change set; the binary sanity step in
+          # build workflows names pointer files in libs/ meanwhile.
           lfs: false
 
       # Remove the deploy key from the runner before any build code runs:
@@ -87,15 +87,35 @@ jobs:
 
       # Official action, pinned to a full commit SHA (tag v4, resolved
       # against github.com/actions/setup-java).
-      # Deliberately NO `cache:` input: caching Gradle dependencies or
-      # build outputs would persist source-derived artifacts from the
-      # private repository in this public repository's cache. The cost is
-      # a slower cold build on every run; that trade-off is intentional.
+      # Deliberately NO `cache:` input: setup-java's Gradle cache
+      # persists source-derived artifacts. Public-content caching is
+      # done with narrow actions/cache paths instead (README rule 4).
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
+
+      # Public-content cache only (README security rule 4): Gradle
+      # distribution + public dependency modules. Never build cache,
+      # compiled classes, transforms, or the whole ~/.gradle.
+      - name: Restore Gradle distribution cache
+        id: cache-wrapper
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/wrapper/dists
+          key: panc-v1-wrapper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
+
+      - name: Restore dependency modules cache
+        id: cache-deps
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: panc-v1-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml', '**/gradle.lockfile', 'gradle/verification-metadata.xml', '*.gradle.kts', '**/*.gradle.kts', '*.gradle', '**/*.gradle', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            panc-v1-deps-${{ runner.os }}-${{ runner.arch }}-
 
       # Gradle output is captured to a temp file and never printed: public
       # logs must not contain class names, test names, or source paths.
@@ -291,6 +311,7 @@ jobs:
           fi
 
       - name: Assemble debug and release
+        id: assemble
         shell: bash
         run: |
           START=$SECONDS
@@ -369,3 +390,31 @@ jobs:
             exit 1
           fi
           echo "apk budget: PASS"
+
+      # Single writer for deps/wrapper in this run (README rule 4).
+      # Save only after a successful assemble (complete dependency set),
+      # only on cache miss, only from the default branch. A lost race
+      # against another run is harmless: cache entries are immutable
+      # and first-wins.
+      - name: Stop Gradle daemon before cache save
+        if: ${{ always() && !cancelled() && steps.assemble.outcome == 'success' && github.ref == format('refs/heads/{{0}}', github.event.repository.default_branch) }}
+        shell: bash
+        run: |
+          ./gradlew --stop > /dev/null 2>&1 || true
+          echo "gradle daemon: stopped"
+
+      - name: Save Gradle distribution cache
+        if: ${{ always() && !cancelled() && steps.assemble.outcome == 'success' && steps.cache-wrapper.outputs.cache-hit != 'true' && github.ref == format('refs/heads/{{0}}', github.event.repository.default_branch) }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/wrapper/dists
+          key: ${{ steps.cache-wrapper.outputs.cache-primary-key }}
+
+      - name: Save dependency modules cache
+        if: ${{ always() && !cancelled() && steps.assemble.outcome == 'success' && steps.cache-deps.outputs.cache-hit != 'true' && github.ref == format('refs/heads/{{0}}', github.event.repository.default_branch) }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.cache-deps.outputs.cache-primary-key }}
