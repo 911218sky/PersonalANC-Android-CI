@@ -162,6 +162,7 @@ jobs:
         shell: bash
         env:
           API_LEVEL: ${{ matrix.api-level }}
+          ANDROID_AVD_HOME: /home/runner/.android/avd
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
@@ -193,6 +194,7 @@ jobs:
         shell: bash
         env:
           API_LEVEL: ${{ matrix.api-level }}
+          ANDROID_AVD_HOME: /home/runner/.android/avd
         run: |
           ADB="$ANDROID_HOME/platform-tools/adb"
           EMULATOR="$ANDROID_HOME/emulator/emulator"
