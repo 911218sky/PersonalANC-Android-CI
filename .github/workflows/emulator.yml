@@ -233,7 +233,10 @@ jobs:
           else
             rm -rf "$HOME/ci-cache/android/system-images/android-${API_LEVEL}"
             yes | "$SDKMANAGER" --sdk_root="$HOME/ci-cache/android" --licenses > /dev/null 2>&1 || true
-            if yes | "$SDKMANAGER" --sdk_root="$HOME/ci-cache/android" \
+            # No `yes |` here: pipefail turns yes's SIGPIPE into a
+            # failed pipeline even when sdkmanager succeeds. Licenses
+            # for this root were accepted just above.
+            if "$SDKMANAGER" --sdk_root="$HOME/ci-cache/android" \
                  "system-images;android-${API_LEVEL};google_apis;x86_64" \
                  > "$RUNNER_TEMP/sdkmanager-sysimg.log" 2>&1; then
               mkdir -p "$(dirname "$DEST")"
