@@ -465,6 +465,17 @@ jobs:
           # message text is classified in-memory and discarded.
           def classify(text):
               s = text.lower()
+              # Area labels only (never the test name itself): the
+              # stack trace in the XML is classified in-memory.
+              for marker, label in (
+                  ("statusrowtap", "area-row-tap"),
+                  ("launch_", "area-launch"),
+                  ("statuslist", "area-status-list"),
+                  ("measureuserfield", "area-form-field"),
+                  ("devicenamescreen", "area-device-name"),
+              ):
+                  if marker in s:
+                      return label
               if "assumption" in s or "disconnected" in s:
                   return "assumption"
               if "timeout" in s or "timed out" in s:
