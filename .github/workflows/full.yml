@@ -515,6 +515,10 @@ jobs:
           echo "no" | "$AVDMANAGER" create avd --force --name ci-avd \
             --package "system-images;android-${API_LEVEL};google_apis;x86_64" \
             --device "$PROFILE" > "$RUNNER_TEMP/avdmanager.log" 2>&1
+          if [ ! -d "$HOME/.android/avd/ci-avd.avd" ]; then
+            echo "avd: FAIL (not created)"
+            exit 1
+          fi
           echo "avd: created"
 
       - name: Boot emulator, install, launch, check
@@ -536,10 +540,19 @@ jobs:
           # trap fires when this step's shell exits and would kill the
           # emulator before connectedDebugAndroidTest ever runs.)
           "$EMULATOR" -avd ci-avd -no-window -no-audio -no-boot-anim \
-            -no-snapshot -gpu swiftshader_indirect \
+            -no-snapshot -no-metrics -gpu swiftshader_indirect \
             > "$RUNNER_TEMP/emulator.log" 2>&1 &
-
-          "$ADB" wait-for-device
+          EMULATOR_PID=$!
+          # Bounded wait: an unbounded wait-for-device hangs the whole job
+          # when the emulator process dies at startup.
+          for _ in $(seq 1 36); do
+            if ! kill -0 "$EMULATOR_PID" 2>/dev/null; then
+              echo "emulator process: FAIL (exited early)"
+              grep -ciE "error|fatal|panic" "$RUNNER_TEMP/emulator.log" || true
+              exit 1
+            fi
+            if timeout 5 "$ADB" wait-for-device 2>/dev/null; then break; fi
+          done
           booted=""
           for _ in $(seq 1 120); do
             if [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
