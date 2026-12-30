@@ -266,12 +266,51 @@ jobs:
             exit 1
           fi
 
-          # Count crash signals only (Java fatal, native signal, ANR);
-          # logcat content itself is never printed.
-          FATAL_COUNT="$("$ADB" logcat -d 2>/dev/null \
-            | grep -cE 'FATAL EXCEPTION|signal [0-9]+ \(SIG|ANR in ' || true)"
-          echo "fatal signals: ${FATAL_COUNT}"
-          if [ "$FATAL_COUNT" != "0" ]; then
+          # Count crash signals only (Java fatal, native signal, ANR),
+          # split by category and by whether the surrounding logcat
+          # window mentions this app's package. Logcat content itself
+          # is never printed. Only app-related fatal signals fail the
+          # check: a system/other-process fatal on a shared emulator
+          # image is not evidence this app crashed.
+          "$ADB" logcat -d > "$RUNNER_TEMP/logcat.txt" 2>/dev/null || true
+          FATAL_APP="$(python3 - "$RUNNER_TEMP/logcat.txt" "$PACKAGE" <<'PY'
+          import re, sys
+          try:
+              lines = open(sys.argv[1], errors="replace").read().splitlines()
+          except OSError:
+              lines = []
+          pkg = sys.argv[2]
+          cats = {"java-fatal": 0, "native-signal": 0, "anr": 0}
+          app = {"java-fatal": 0, "native-signal": 0, "anr": 0}
+          patterns = [
+              ("java-fatal", re.compile(r"FATAL EXCEPTION")),
+              ("native-signal", re.compile(r"signal [0-9]+ \(SIG")),
+              ("anr", re.compile(r"ANR in ")),
+          ]
+          for i, line in enumerate(lines):
+              for name, pat in patterns:
+                  if pat.search(line):
+                      cats[name] += 1
+                      window = "\n".join(lines[max(0, i - 3): i + 9])
+                      if pkg in window:
+                          app[name] += 1
+                      break
+          total = sum(cats.values())
+          app_total = sum(app.values())
+          print(
+              f"fatal signals: total={total} app-related={app_total} "
+              f"java-fatal={cats['java-fatal']} "
+              f"native-signal={cats['native-signal']} anr={cats['anr']} "
+              f"app-java-fatal={app['java-fatal']} "
+              f"app-native-signal={app['native-signal']} "
+              f"app-anr={app['anr']}"
+          )
+          print(app_total)
+          PY
+          )"
+          echo "$FATAL_APP" | head -n 1
+          FATAL_APP_COUNT="$(echo "$FATAL_APP" | tail -n 1)"
+          if [ "$FATAL_APP_COUNT" != "0" ]; then
             echo "logcat check: FAIL"
             exit 1
           fi
@@ -341,16 +380,54 @@ jobs:
               "composeApp/build/outputs/androidTest-results/**/TEST-*.xml",
               recursive=True,
           )
+          # Failure/skipped diagnosis by category counts only. Test
+          # names, class names, and messages never reach the log; the
+          # message text is classified in-memory and discarded.
+          def classify(text):
+              s = text.lower()
+              if "assumption" in s or "disconnected" in s:
+                  return "assumption"
+              if "timeout" in s or "timed out" in s:
+                  return "timeout"
+              if "no node" in s or "not found" in s or "does not exist" in s:
+                  return "node-not-found"
+              if "assert" in s or "expected" in s:
+                  return "assertion"
+              if "permission" in s or "securityexception" in s:
+                  return "permission"
+              if "crash" in s or "process" in s:
+                  return "process"
+              return "other"
+
+          fail_cats = {}
+          skip_cats = {}
           for path in files:
               root = ET.parse(path).getroot()
               for key in totals:
                   totals[key] += int(root.get(key, 0))
+              for case in root.iter("testcase"):
+                  for tag, cats in (("failure", fail_cats),
+                                    ("error", fail_cats),
+                                    ("skipped", skip_cats)):
+                      for el in case.findall(tag):
+                          text = " ".join(
+                              [el.get("message") or "", el.get("type") or "",
+                               el.text or ""]
+                          )
+                          cat = classify(text)
+                          cats[cat] = cats.get(cat, 0) + 1
           print(
               "ui test summary: "
               f"files={len(files)} tests={totals['tests']} "
               f"failures={totals['failures']} errors={totals['errors']} "
               f"skipped={totals['skipped']}"
           )
+          if fail_cats:
+              print("ui failure categories: " + " ".join(
+                  f"{k}={fail_cats[k]}" for k in sorted(fail_cats)))
+          if skip_cats:
+              print("ui skipped categories: " + " ".join(
+                  f"{k}={skip_cats[k]}" for k in sorted(skip_cats)))
           if totals["tests"] == 0:
               print("ui tests: FAIL (zero tests executed)")
               sys.exit(1)
