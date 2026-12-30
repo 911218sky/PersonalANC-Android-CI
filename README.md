@@ -46,7 +46,7 @@ Inputs (all workflows):
 
 | Input | Type | Required | Default | Meaning |
 |---|---|---|---|---|
-| `ref` | string | yes | `main` | Branch, tag, or commit SHA of the private source repository to verify |
+| `ref` | string | yes | `main` | Branch, tag, or full 40-character commit SHA of the private source repository to verify (short SHAs fail checkout) |
 
 Only dispatch trusted refs: the run executes the workflow version on
 the selected ref, so the trust boundary is "people with write access",
@@ -58,7 +58,7 @@ Runs are started manually by a maintainer:
 
 1. Open the **Actions** tab of this repository.
 2. Select the **Verify** workflow.
-3. Click **Run workflow**, enter the branch, tag, or commit SHA of the
+3. Click **Run workflow**, enter the branch, tag, or full 40-character commit SHA of the
    private source repository to verify (default: `main`), and confirm.
 
 There is no automatic trigger. Pushes and pull requests to this repository

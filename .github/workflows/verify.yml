@@ -10,7 +10,7 @@ name: Verify
   workflow_dispatch:
     inputs:
       ref:
-        description: "Branch, tag, or commit SHA of the private source repository to verify"
+        description: "Branch, tag, or FULL 40-character commit SHA of the private source repository to verify (short SHAs fail checkout)"
         required: true
         default: "main"
         type: string
