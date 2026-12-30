@@ -1,28 +1,56 @@
 # PersonalANC-KMP-CI
 
-A public continuous-integration (CI) harness for the PersonalANC-KMP
-project. This repository contains **only** the CI workflow and its supporting
-documentation — no application source code. The application source lives in a
-private repository; this harness checks it out at run time, verifies it, and
-discards everything when the runner shuts down.
+> **CI harness only — proprietary, not open source.** This public
+> repository contains GitHub Actions workflows that build and test a
+> private, proprietary project (PersonalANC-KMP). It is public solely to
+> run GitHub Actions. The project source code is not in this repository,
+> and nothing here is offered for reuse. See "License" below.
 
-> 中文摘要：這是 PersonalANC-KMP 的公開的 CI harness（保留全部權利，非開源），只含 workflow 與文件，
-> 不含應用源碼（源碼在私有倉庫）。只能由維護者手動觸發；不接受 PR 觸發、
-> 不上傳任何 artifact、log 只印 pass/fail 與測試數量。
+A public continuous-integration (CI) harness for the PersonalANC-KMP
+project. This repository contains **only** the CI workflows and their
+supporting documentation — no application source code. The application
+source lives in a private repository; this harness checks it out at run
+time, verifies it, and discards everything when the runner shuts down.
+It publishes no releases and uploads no artifacts. External
+contributions and support requests are not accepted.
+
+> 中文摘要：這是 PersonalANC-KMP 的公開 CI harness（保留全部權利，非開源），只含 workflow 與文件，
+> 不含應用源碼（源碼在私有倉庫）。公開僅為使用 GitHub Actions；只能由維護者手動觸發，
+> 不接受 PR 觸發、不上傳任何 artifact、log 只印 pass/fail 與測試數量。
+
+## What this is / is not
+
+- **Is:** manually triggered verification (tests, lint, assemble,
+  emulator smoke, docs check) of a private source revision, run on
+  GitHub-hosted runners (`ubuntu-latest`).
+- **Is not:** the product or library source, a reusable CI template, or
+  an open-source project. There is nothing here to install or depend on.
 
 
 ## Workflows
 
-All workflows are started manually (`workflow_dispatch`) with a `ref`
-input naming the private source revision to verify. Nothing runs on push
-or pull request events.
+All workflows are started manually (`workflow_dispatch` only) with a
+`ref` input naming the private source revision to verify. There is no
+`push`, `pull_request`, or `schedule` trigger: external pull requests
+and forks never start a run. `workflow_dispatch` requires write access
+to this repository.
 
-| Workflow | Purpose | Typical duration |
-|---|---|---|
-| Verify | Unit tests, lint, debug + release assemble | ~10-20 min (cold, no cache) |
-| Emulator smoke | Install and launch on a matrix of API levels (Pixel 6 profile) | ~15-30 min |
-| Full verification | Verify + emulator matrix in one run | ~20-40 min |
-| Docs check | Documentation links and consistency | ~1-2 min |
+| Workflow (file) | Trigger | Purpose | Who can trigger | Typical duration |
+|---|---|---|---|---|
+| Verify (`verify.yml`) | `workflow_dispatch` (manual only) | Unit tests, lint, debug + release assemble | Maintainers with write access | ~10-20 min (cold, no cache) |
+| Emulator smoke (`emulator.yml`) | `workflow_dispatch` (manual only) | Install and launch on a matrix of API levels (Pixel 6 profile) | Maintainers with write access | ~15-30 min |
+| Full verification (`full.yml`) | `workflow_dispatch` (manual only) | Verify + emulator matrix in one run | Maintainers with write access | ~20-40 min |
+| Docs check (`docs.yml`) | `workflow_dispatch` (manual only) | Documentation links and consistency | Maintainers with write access | ~1-2 min |
+
+Inputs (all workflows):
+
+| Input | Type | Required | Default | Meaning |
+|---|---|---|---|---|
+| `ref` | string | yes | `main` | Branch, tag, or commit SHA of the private source repository to verify |
+
+Only dispatch trusted refs: the run executes the workflow version on
+the selected ref, so the trust boundary is "people with write access",
+not code review.
 
 ## How to run
 
@@ -54,9 +82,12 @@ Two jobs run in parallel:
 Because this repository is public while the source it verifies is private,
 the workflow follows strict rules. Please keep them intact in any change:
 
-1. **Manual trigger only** (`workflow_dispatch`). No `push` or
-   `pull_request` triggers, so untrusted code or events can never cause the
-   private source to be checked out.
+1. **Manual trigger only** (`workflow_dispatch`). No `push`,
+   `pull_request`, `pull_request_target`, or `workflow_run` triggers, so
+   untrusted code or events can never cause the private source to be
+   checked out, and no privileged workflow ever checks out untrusted
+   code. The `ref` input is passed only as a checkout/concurrency
+   parameter, never interpolated into a `run:` shell command.
 2. **Least-privilege token.** `permissions: contents: read`. Access to the
    private source repository comes only from a **read-only deploy key**
    stored as the `SOURCE_REPO_DEPLOY_KEY` Actions secret and passed solely
@@ -123,11 +154,16 @@ reproducing them locally against the same ref:
 
 ## License
 
-Copyright (c) 2026 911218sky. All rights reserved — see [LICENSE](LICENSE).
-This repository is published for viewing only; no permission is granted to
-use, copy, modify, or distribute its contents, and nothing here grants any
-rights to the application source code,
-which is not included here.
+Copyright © 2026 911218sky. All Rights Reserved. See [LICENSE](LICENSE).
+
+This repository is proprietary and is not open source. No license is
+granted to use, copy, modify, merge, publish, distribute, sublicense, or
+sell any part of it — workflows, scripts, documentation, or CI outputs —
+in whole or in part, without prior written permission. Public
+visibility is solely to run GitHub Actions; viewing or forking on
+GitHub under GitHub's Terms of Service does not grant any other rights.
+Nothing here grants any rights to the application source code, which is
+not included in this repository.
 
 > Never enable `ACTIONS_STEP_DEBUG` / `ACTIONS_RUNNER_DEBUG` on this
 > repository: debug logging can expose environment details in public logs.

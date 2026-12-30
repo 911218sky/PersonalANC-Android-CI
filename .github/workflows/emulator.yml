@@ -186,4 +186,14 @@ jobs:
             exit 1
           fi
           echo "logcat check: PASS"
+
+      - name: Instrumentation UI tests
+        shell: bash
+        run: |
+          if ./gradlew --console=plain --no-build-cache :composeApp:connectedDebugAndroidTest > "$RUNNER_TEMP/ui-tests.log" 2>&1; then
+            echo "ui tests: PASS"
+          else
+            echo "ui tests: FAIL"
+            exit 1
+          fi
       # No screenshots, no artifact upload, by design.

@@ -136,6 +136,19 @@ jobs:
       # No artifact upload step, by design: nothing built from the private
       # source may leave the runner.
 
+      - name: APK size budget
+        shell: bash
+        run: |
+          DEBUG_BYTES="$(stat -c%s composeApp/build/outputs/apk/debug/composeApp-debug.apk)"
+          RELEASE_BYTES="$(stat -c%s composeApp/build/outputs/apk/release/composeApp-release-unsigned.apk)"
+          echo "debug apk bytes: ${DEBUG_BYTES} (budget 33554432)"
+          echo "release apk bytes: ${RELEASE_BYTES} (budget 26214400)"
+          if [ "$DEBUG_BYTES" -gt 33554432 ] || [ "$RELEASE_BYTES" -gt 26214400 ]; then
+            echo "apk budget: FAIL"
+            exit 1
+          fi
+          echo "apk budget: PASS"
+
   emulator:
     name: Emulator smoke test (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
@@ -290,4 +303,14 @@ jobs:
             exit 1
           fi
           echo "logcat check: PASS"
+
+      - name: Instrumentation UI tests
+        shell: bash
+        run: |
+          if ./gradlew --console=plain --no-build-cache :composeApp:connectedDebugAndroidTest > "$RUNNER_TEMP/ui-tests.log" 2>&1; then
+            echo "ui tests: PASS"
+          else
+            echo "ui tests: FAIL"
+            exit 1
+          fi
       # No screenshots, no artifact upload, by design.
