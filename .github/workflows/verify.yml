@@ -1,0 +1,138 @@
+# Manual verification harness. See README.md for the security rules that
+# shape this workflow (manual trigger only, no artifacts, minimal logs,
+# no source-derived caching, third-party actions pinned to full SHAs).
+name: Verify
+
+# Manual trigger only. No push / pull_request triggers: this repository is
+# public and the workflow checks out private source, so it must never run
+# on code or events supplied by anyone but a maintainer.
+"on":
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA of the private source repository to verify"
+        required: true
+        default: "main"
+        type: string
+
+# Least privilege: the GITHUB_TOKEN of this public repository is read-only.
+# Access to the private source repository comes solely from the read-only
+# deploy key secret used in the checkout step below.
+permissions:
+  contents: read
+
+# One run per ref at a time; a newer manual run cancels the older one.
+concurrency:
+  group: verify-${{ inputs.ref }}
+  cancel-in-progress: true
+
+env:
+  # Never print shell traces (could expose paths or values) in public logs.
+  # (No step in this workflow uses `set -x`.)
+  TERM: dumb
+
+jobs:
+  verify:
+    name: Unit tests, lint, assemble
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # Official action, pinned to a full commit SHA (tag v4, resolved
+      # against github.com/actions/checkout). Update only by re-resolving
+      # the SHA from the official repository; never use a floating tag.
+      - name: Check out private source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 911218sky/PersonalANC-KMP
+          ref: ${{ inputs.ref }}
+          # Read-only deploy key, stored as an Actions secret. It is passed
+          # only to this step and is never echoed.
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      # Remove the deploy key from the runner before any build code runs:
+      # persist-credentials:false keeps it out of git config, but the key
+      # file itself would otherwise sit in the temp directory for the whole
+      # job, readable by build scripts and dependencies.
+      - name: Remove deploy key from runner
+        shell: bash
+        run: |
+          git config --local --unset core.sshCommand || true
+          find "$RUNNER_TEMP" -type f -size -16k -exec grep -l "PRIVATE KEY" {} + 2>/dev/null | while read -r f; do rm -f "$f"; done
+          rm -f "$HOME"/.ssh/id_* 2>/dev/null || true
+          echo "deploy key removed"
+
+      # Official action, pinned to a full commit SHA (tag v4, resolved
+      # against github.com/actions/setup-java).
+      # Deliberately NO `cache:` input: caching Gradle dependencies or
+      # build outputs would persist source-derived artifacts from the
+      # private repository in this public repository's cache. The cost is
+      # a slower cold build on every run; that trade-off is intentional.
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Gradle output is captured to a temp file and never printed: public
+      # logs must not contain class names, test names, or source paths.
+      # Only a PASS/FAIL line is emitted. Reproduce failures locally with
+      # the same command (see README "Troubleshooting").
+      - name: Unit tests
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          if ./gradlew --console=plain --no-build-cache :composeApp:testDebugUnitTest :panc-algo:testDebugUnitTest > "$RUNNER_TEMP/unit-tests.log" 2>&1; then
+            echo "unit tests: PASS"
+          else
+            echo "unit tests: FAIL"
+            exit 1
+          fi
+
+      # Counts only, parsed from the JUnit XML reports. No class or test
+      # names are printed.
+      - name: Unit test summary (counts only)
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+
+          totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+          files = glob.glob("**/build/test-results/**/TEST-*.xml", recursive=True)
+          for path in files:
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.get(key, 0))
+          print(
+              "test summary: "
+              f"files={len(files)} tests={totals['tests']} "
+              f"failures={totals['failures']} errors={totals['errors']} "
+              f"skipped={totals['skipped']}"
+          )
+          PY
+
+      - name: Lint
+        shell: bash
+        run: |
+          if ./gradlew --console=plain --no-build-cache :composeApp:lintDebug > "$RUNNER_TEMP/lint.log" 2>&1; then
+            echo "lint: PASS"
+          else
+            echo "lint: FAIL"
+            exit 1
+          fi
+
+      - name: Assemble debug and release
+        shell: bash
+        run: |
+          if ./gradlew --console=plain --no-build-cache :composeApp:assembleDebug :composeApp:assembleRelease > "$RUNNER_TEMP/assemble.log" 2>&1; then
+            echo "assemble: PASS"
+          else
+            echo "assemble: FAIL"
+            exit 1
+          fi
+      # No artifact upload step, by design: nothing built from the private
+      # source may leave the runner.
+

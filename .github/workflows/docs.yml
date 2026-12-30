@@ -1,0 +1,45 @@
+# Documentation consistency check. Manual trigger only; see README.md.
+name: Docs check
+"on":
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA of the private source repository to verify"
+        required: true
+        default: "main"
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: docs-${{ inputs.ref }}
+  cancel-in-progress: true
+jobs:
+  docs:
+    name: Documentation links and consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out private source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 911218sky/PersonalANC-KMP
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Remove deploy key from runner
+        shell: bash
+        run: |
+          git config --local --unset core.sshCommand || true
+          find "$RUNNER_TEMP" -type f -size -16k -exec grep -l "PRIVATE KEY" {} + 2>/dev/null | while read -r f; do rm -f "$f"; done
+          rm -f "$HOME"/.ssh/id_* 2>/dev/null || true
+          echo "deploy key removed"
+      - name: Check documentation
+        shell: bash
+        run: |
+          if python3 tools/check_docs.py > "$RUNNER_TEMP/docs-check.log" 2>&1; then
+            echo "docs check: PASS"
+          else
+            echo "docs check: FAIL"
+            exit 1
+          fi

@@ -1,0 +1,189 @@
+# Manual verification harness. See README.md for the security rules that
+# shape this workflow (manual trigger only, no artifacts, minimal logs,
+# no source-derived caching, third-party actions pinned to full SHAs).
+name: Emulator smoke
+
+# Manual trigger only. No push / pull_request triggers: this repository is
+# public and the workflow checks out private source, so it must never run
+# on code or events supplied by anyone but a maintainer.
+"on":
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit SHA of the private source repository to verify"
+        required: true
+        default: "main"
+        type: string
+
+# Least privilege: the GITHUB_TOKEN of this public repository is read-only.
+# Access to the private source repository comes solely from the read-only
+# deploy key secret used in the checkout step below.
+permissions:
+  contents: read
+
+# One run per ref at a time; a newer manual run cancels the older one.
+concurrency:
+  group: emulator-${{ inputs.ref }}
+  cancel-in-progress: true
+
+env:
+  # Never print shell traces (could expose paths or values) in public logs.
+  # (No step in this workflow uses `set -x`.)
+  TERM: dumb
+
+jobs:
+  emulator:
+    name: Emulator smoke test (API ${{ matrix.api-level }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # minSdk (26) and targetSdk (36) endpoints plus two intermediate
+        # levels, so behaviour is sampled across the supported range.
+        api-level: [26, 30, 34, 36]
+    env:
+      PROFILE: pixel_6
+      PACKAGE: com.nycu.personalanc
+      ACTIVITY: com.nycu.personalanc/.MainActivity
+    steps:
+      - name: Check out private source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 911218sky/PersonalANC-KMP
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      # Remove the deploy key from the runner before any build code runs:
+      # persist-credentials:false keeps it out of git config, but the key
+      # file itself would otherwise sit in the temp directory for the whole
+      # job, readable by build scripts and dependencies.
+      - name: Remove deploy key from runner
+        shell: bash
+        run: |
+          git config --local --unset core.sshCommand || true
+          find "$RUNNER_TEMP" -type f -size -16k -exec grep -l "PRIVATE KEY" {} + 2>/dev/null | while read -r f; do rm -f "$f"; done
+          rm -f "$HOME"/.ssh/id_* 2>/dev/null || true
+          echo "deploy key removed"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The APK is built inside this same job: passing it between jobs
+      # would require an artifact upload, which is prohibited here.
+      - name: Build debug APK
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          if ./gradlew --console=plain --no-build-cache :composeApp:assembleDebug > "$RUNNER_TEMP/assemble-debug.log" 2>&1; then
+            echo "assembleDebug: PASS"
+          else
+            echo "assembleDebug: FAIL"
+            exit 1
+          fi
+
+      # The emulator is driven with plain shell + sdkmanager instead of a
+      # third-party emulator action: any third-party action would execute
+      # arbitrary code on a runner whose workspace contains private source.
+      # The shell sequence below is the standard, auditable equivalent.
+      - name: Enable KVM
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "kvm: ready"
+
+      - name: Install system image and create AVD
+        shell: bash
+        env:
+          API_LEVEL: ${{ matrix.api-level }}
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          AVDMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          if "$SDKMANAGER" "platform-tools" "emulator" \
+               "system-images;android-${API_LEVEL};google_apis;x86_64" \
+               > "$RUNNER_TEMP/sdkmanager.log" 2>&1; then
+            echo "system image (API ${API_LEVEL}): PASS"
+          else
+            echo "system image (API ${API_LEVEL}): FAIL"
+            exit 1
+          fi
+          echo "no" | "$AVDMANAGER" create avd --force --name ci-avd \
+            --package "system-images;android-${API_LEVEL};google_apis;x86_64" \
+            --device "$PROFILE" > "$RUNNER_TEMP/avdmanager.log" 2>&1
+          echo "avd: created"
+
+      - name: Boot emulator, install, launch, check
+        shell: bash
+        env:
+          API_LEVEL: ${{ matrix.api-level }}
+        run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          APK="$(find composeApp/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          if [ -z "$APK" ]; then
+            echo "apk lookup: FAIL"
+            exit 1
+          fi
+
+          "$EMULATOR" -avd ci-avd -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          EMULATOR_PID=$!
+          trap '"$ADB" emu kill > /dev/null 2>&1 || kill "$EMULATOR_PID" > /dev/null 2>&1 || true' EXIT
+
+          "$ADB" wait-for-device
+          booted=""
+          for _ in $(seq 1 120); do
+            if [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              booted="yes"
+              break
+            fi
+            sleep 5
+          done
+          if [ -z "$booted" ]; then
+            echo "emulator boot (API ${API_LEVEL}): FAIL"
+            exit 1
+          fi
+          echo "emulator boot (API ${API_LEVEL}): PASS"
+
+          "$ADB" shell settings put global window_animation_scale 0 > /dev/null 2>&1 || true
+          "$ADB" shell settings put global transition_animation_scale 0 > /dev/null 2>&1 || true
+          "$ADB" shell settings put global animator_duration_scale 0 > /dev/null 2>&1 || true
+
+          if "$ADB" install -r "$APK" > "$RUNNER_TEMP/adb-install.log" 2>&1; then
+            echo "install: PASS"
+          else
+            echo "install: FAIL"
+            exit 1
+          fi
+
+          "$ADB" logcat -c > /dev/null 2>&1 || true
+          "$ADB" shell am start -n "$ACTIVITY" > "$RUNNER_TEMP/am-start.log" 2>&1
+          sleep 15
+
+          if "$ADB" shell pidof "$PACKAGE" > /dev/null 2>&1 \
+             || "$ADB" shell ps -A 2>/dev/null | grep -q "$PACKAGE"; then
+            echo "process alive: PASS"
+          else
+            echo "process alive: FAIL"
+            exit 1
+          fi
+
+          # Count fatal crashes only; logcat content itself is never printed.
+          FATAL_COUNT="$("$ADB" logcat -d 2>/dev/null | grep -c 'FATAL EXCEPTION' || true)"
+          echo "fatal exceptions: ${FATAL_COUNT}"
+          if [ "$FATAL_COUNT" != "0" ]; then
+            echo "logcat check: FAIL"
+            exit 1
+          fi
+          echo "logcat check: PASS"
+      # No screenshots, no artifact upload, by design.

@@ -1,0 +1,8 @@
+# Only keep the pinned GitHub Actions up to date. No other ecosystems:
+# dependency updates for the private application are handled privately.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
