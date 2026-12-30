@@ -55,6 +55,13 @@ jobs:
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           fetch-depth: 1
+          # The private repo uses no Git LFS today (no lfs filters in its
+          # .gitattributes; checked-in binaries are plain git objects).
+          # Keep this explicit: if the private repo ever adopts LFS, flip
+          # every checkout to `lfs: true` in the same change set, or
+          # checkout yields pointer files and the build fails opaquely
+          # (a binary sanity step in the build workflows names it).
+          lfs: false
 
       # Remove the deploy key from the runner before any build code runs:
       # persist-credentials:false keeps it out of git config, but the key
@@ -68,6 +75,21 @@ jobs:
           rm -f "$HOME"/.ssh/id_* 2>/dev/null || true
           echo "deploy key removed"
 
+      # Guard: an LFS pointer file where a real binary is expected means
+      # the private repo adopted LFS without flipping `lfs:` above.
+      # Counts only; no file names in the public log.
+      - name: Binary sanity (LFS pointer check)
+        shell: bash
+        run: |
+          POINTERS="$({ grep -rl '^version https://git-lfs.github.com/spec' libs/ 2>/dev/null || true; } | wc -l)"
+          POINTERS="$(echo "$POINTERS" | tr -d ' ')"
+          echo "lfs pointers in libs: ${POINTERS}"
+          if [ "$POINTERS" != "0" ]; then
+            echo "binary sanity: FAIL (lfs-pointer)"
+            exit 1
+          fi
+          echo "binary sanity: PASS"
+
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -80,10 +102,46 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
+          START=$SECONDS
           if ./gradlew --console=plain --no-build-cache :composeApp:assembleDebug > "$RUNNER_TEMP/assemble-debug.log" 2>&1; then
-            echo "assembleDebug: PASS"
+            echo "assembleDebug: PASS ($((SECONDS-START))s)"
           else
-            echo "assembleDebug: FAIL"
+            echo "assembleDebug: FAIL ($((SECONDS-START))s)"
+            # Diagnosis by category counts only. The captured log is never
+            # printed: matched lines contain private paths/class names.
+            python3 - "$RUNNER_TEMP/assemble-debug.log" <<'PY'
+          import re, sys
+
+          CATEGORIES = [
+              ("dependency-resolution", r"Could not (resolve|download|find)"),
+              ("rate-limited", r"\b429\b|Too Many Requests"),
+              ("kotlin-compile", r"^e: |Kotlin compilation"),
+              ("java-compile", r"error: .*\.java|Compilation failed"),
+              ("resource-link", r"AAPT|resource .* not found|failed linking"),
+              ("manifest-merger", r"Manifest merger failed"),
+              ("duplicate-class", r"Duplicate class"),
+              ("lint", r"Lint found"),
+              ("unit-test", r"tests? failed|FAILED$"),
+              ("missing-file", r"No such file|does not exist|FileNotFound"),
+              ("lfs-pointer", r"git-lfs|pointer file"),
+              ("oom", r"OutOfMemoryError|GC overhead"),
+              ("no-device", r"No connected devices"),
+              ("sdk-license", r"license.*not accepted|Failed to install.*SDK"),
+          ]
+          try:
+              text = open(sys.argv[1], errors="replace").read()
+          except OSError:
+              print("diag: category=unknown matches=0")
+              sys.exit(0)
+          hit = False
+          for name, pattern in CATEGORIES:
+              n = sum(1 for line in text.splitlines() if re.search(pattern, line))
+              if n:
+                  print(f"diag: category={name} matches={n}")
+                  hit = True
+          if not hit:
+              print("diag: category=unknown matches=0")
+          PY
             exit 1
           fi
 
@@ -134,11 +192,14 @@ jobs:
             exit 1
           fi
 
+          # NOTE: no EXIT trap here. The emulator must outlive this step
+          # so the instrumentation step below has a device; it is killed
+          # by the always() cleanup step at the end of the job. (An EXIT
+          # trap fires when this step's shell exits and would kill the
+          # emulator before connectedDebugAndroidTest ever runs.)
           "$EMULATOR" -avd ci-avd -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader_indirect \
             > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          EMULATOR_PID=$!
-          trap '"$ADB" emu kill > /dev/null 2>&1 || kill "$EMULATOR_PID" > /dev/null 2>&1 || true' EXIT
 
           "$ADB" wait-for-device
           booted=""
@@ -178,9 +239,11 @@ jobs:
             exit 1
           fi
 
-          # Count fatal crashes only; logcat content itself is never printed.
-          FATAL_COUNT="$("$ADB" logcat -d 2>/dev/null | grep -c 'FATAL EXCEPTION' || true)"
-          echo "fatal exceptions: ${FATAL_COUNT}"
+          # Count crash signals only (Java fatal, native signal, ANR);
+          # logcat content itself is never printed.
+          FATAL_COUNT="$("$ADB" logcat -d 2>/dev/null \
+            | grep -cE 'FATAL EXCEPTION|signal [0-9]+ \(SIG|ANR in ' || true)"
+          echo "fatal signals: ${FATAL_COUNT}"
           if [ "$FATAL_COUNT" != "0" ]; then
             echo "logcat check: FAIL"
             exit 1
@@ -190,10 +253,88 @@ jobs:
       - name: Instrumentation UI tests
         shell: bash
         run: |
+          START=$SECONDS
           if ./gradlew --console=plain --no-build-cache :composeApp:connectedDebugAndroidTest > "$RUNNER_TEMP/ui-tests.log" 2>&1; then
-            echo "ui tests: PASS"
+            echo "ui tests: PASS ($((SECONDS-START))s)"
           else
-            echo "ui tests: FAIL"
+            echo "ui tests: FAIL ($((SECONDS-START))s)"
+            # Diagnosis by category counts only. The captured log is never
+            # printed: matched lines contain private paths/class names.
+            python3 - "$RUNNER_TEMP/ui-tests.log" <<'PY'
+          import re, sys
+
+          CATEGORIES = [
+              ("dependency-resolution", r"Could not (resolve|download|find)"),
+              ("rate-limited", r"\b429\b|Too Many Requests"),
+              ("kotlin-compile", r"^e: |Kotlin compilation"),
+              ("java-compile", r"error: .*\.java|Compilation failed"),
+              ("resource-link", r"AAPT|resource .* not found|failed linking"),
+              ("manifest-merger", r"Manifest merger failed"),
+              ("duplicate-class", r"Duplicate class"),
+              ("lint", r"Lint found"),
+              ("unit-test", r"tests? failed|FAILED$"),
+              ("missing-file", r"No such file|does not exist|FileNotFound"),
+              ("lfs-pointer", r"git-lfs|pointer file"),
+              ("oom", r"OutOfMemoryError|GC overhead"),
+              ("no-device", r"No connected devices"),
+              ("sdk-license", r"license.*not accepted|Failed to install.*SDK"),
+          ]
+          try:
+              text = open(sys.argv[1], errors="replace").read()
+          except OSError:
+              print("diag: category=unknown matches=0")
+              sys.exit(0)
+          hit = False
+          for name, pattern in CATEGORIES:
+              n = sum(1 for line in text.splitlines() if re.search(pattern, line))
+              if n:
+                  print(f"diag: category={name} matches={n}")
+                  hit = True
+          if not hit:
+              print("diag: category=unknown matches=0")
+          PY
             exit 1
           fi
       # No screenshots, no artifact upload, by design.
+
+      # Counts only, plus a zero-test guard: a missing/renamed androidTest
+      # source set makes the task NO-SOURCE and would otherwise pass
+      # silently. Skipped is printed because assumeTrue guards can shrink
+      # the executed set without failing anything.
+      - name: UI test summary (counts only)
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, sys
+          import xml.etree.ElementTree as ET
+
+          totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+          files = glob.glob(
+              "composeApp/build/outputs/androidTest-results/**/TEST-*.xml",
+              recursive=True,
+          )
+          for path in files:
+              root = ET.parse(path).getroot()
+              for key in totals:
+                  totals[key] += int(root.get(key, 0))
+          print(
+              "ui test summary: "
+              f"files={len(files)} tests={totals['tests']} "
+              f"failures={totals['failures']} errors={totals['errors']} "
+              f"skipped={totals['skipped']}"
+          )
+          if totals["tests"] == 0:
+              print("ui tests: FAIL (zero tests executed)")
+              sys.exit(1)
+          PY
+
+      # Kill the emulator here, not via an EXIT trap in the boot step:
+      # the trap would fire when that step's shell exits, before the
+      # instrumentation step runs. always() also cleans up after failures.
+      - name: Stop emulator
+        if: always()
+        shell: bash
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" emu kill > /dev/null 2>&1 || true
+          echo "emulator: stopped"

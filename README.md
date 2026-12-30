@@ -16,7 +16,7 @@ contributions and support requests are not accepted.
 
 > 中文摘要：這是 PersonalANC-KMP 的公開 CI harness（保留全部權利，非開源），只含 workflow 與文件，
 > 不含應用源碼（源碼在私有倉庫）。公開僅為使用 GitHub Actions；只能由維護者手動觸發，
-> 不接受 PR 觸發、不上傳任何 artifact、log 只印 pass/fail 與測試數量。
+> 不接受 PR 觸發、不上傳任何 artifact、log 只印 pass/fail、數量、百分比與失敗分類計數。
 
 ## What this is / is not
 
@@ -37,10 +37,10 @@ to this repository.
 
 | Workflow (file) | Trigger | Purpose | Who can trigger | Typical duration |
 |---|---|---|---|---|
-| Verify (`verify.yml`) | `workflow_dispatch` (manual only) | Unit tests, lint, debug + release assemble | Maintainers with write access | ~10-20 min (cold, no cache) |
-| Emulator smoke (`emulator.yml`) | `workflow_dispatch` (manual only) | Install and launch on a matrix of API levels (Pixel 6 profile) | Maintainers with write access | ~15-30 min |
-| Full verification (`full.yml`) | `workflow_dispatch` (manual only) | Verify + emulator matrix in one run | Maintainers with write access | ~20-40 min |
-| Docs check (`docs.yml`) | `workflow_dispatch` (manual only) | Documentation links and consistency | Maintainers with write access | ~1-2 min |
+| Verify (`verify.yml`) | `workflow_dispatch` (manual only) | Unit tests, coverage percentages, lint, debug + release assemble, APK size budget | Maintainers with write access | ~10-20 min (cold, no cache) |
+| Emulator smoke (`emulator.yml`) | `workflow_dispatch` (manual only) | Install, launch, and instrumentation UI tests on a matrix of API levels (Pixel 6 profile) | Maintainers with write access | ~15-30 min |
+| Full verification (`full.yml`) | `workflow_dispatch` (manual only) | Verify (incl. coverage) + emulator matrix in one run | Maintainers with write access | ~20-40 min |
+| Docs check (`docs.yml`) | `workflow_dispatch` (manual only) | Documentation links and consistency (error category counts on failure) | Maintainers with write access | ~1-2 min |
 
 Inputs (all workflows):
 
@@ -68,14 +68,23 @@ never start a run.
 
 Two jobs run in parallel:
 
-- **Unit tests, lint, assemble** — runs the unit test suites, Android lint,
-  and debug + release assembly on JDK 17.
+- **Unit tests, coverage, lint, assemble** — runs the unit test suites,
+  prints line/branch/instruction coverage as percentages only (a baseline
+  with no pass/fail gate; a broken coverage setup still fails the job),
+  runs Android lint, and assembles debug + release on JDK 17. Each APK is
+  checked against a fixed size budget and printed as bytes plus a
+  percentage of that budget. A failed Gradle step prints failure-category
+  counts (see "Troubleshooting"), never the captured log itself.
 - **Emulator smoke test** — a matrix over several Android API levels
   (including the minimum and target levels the app supports). Each leg
   builds the debug APK inside the same job, boots a headless emulator
   (Pixel-class device profile, KVM-accelerated), installs the APK, launches
-  the main activity, and verifies that the process stays alive with no
-  fatal exceptions in logcat.
+  the main activity, verifies that the process stays alive with no fatal
+  crash signals (Java fatal, native signal, or ANR) in logcat, and then
+  runs the instrumentation UI tests on the same emulator. UI test results
+  are printed as counts only, and a run that executes zero UI tests fails
+  instead of passing silently. The emulator is stopped by a final
+  `always()` cleanup step so it stays up across steps.
 
 ## Security rules
 
@@ -101,9 +110,10 @@ the workflow follows strict rules. Please keep them intact in any change:
    persist in this public repository's cache. Runs are slower; that is the
    accepted trade-off.
 5. **Minimal logs.** Gradle output is captured to a temp file and never
-   printed. Logs contain only `PASS`/`FAIL` lines and aggregate test
-   counts (parsed from the JUnit XML reports) — no class names, test
-   names, source paths, or logcat content.
+   printed. Logs contain only `PASS`/`FAIL` lines, aggregate test counts
+   (parsed from the JUnit XML reports), coverage and APK-budget
+   percentages, step durations, and failure-category counts — no class
+   names, test names, source paths, matched log lines, or logcat content.
 6. **Pinned, official actions only.** Every third-party action is pinned
    to a full commit SHA (never a floating tag) and comes from GitHub's
    official `actions` organisation. Everything else — including emulator
@@ -119,6 +129,16 @@ the workflow follows strict rules. Please keep them intact in any change:
    repository (for example via the GitHub API `git/ref/tags/<tag>`
    endpoint, dereferencing annotated tags) and update both the workflow
    and this table in the same commit.
+7. **No Git LFS today, stated explicitly.** Every checkout step (five in
+   total) sets `lfs: false`: the private repository currently uses no Git
+   LFS, and its checked-in binaries are plain git objects. Build jobs run
+   a pointer-file sanity check (counts only) so an unsynchronised LFS
+   adoption fails with a named category instead of an opaque build error.
+   Flip condition: when the private repository's `.gitattributes` gains
+   its first `filter=lfs` entry, flip all five checkouts to `lfs: true`
+   in the same change set, and verify with a manual run that the
+   read-only deploy key can authenticate to the LFS endpoint before
+   treating the change as done.
 
 ## Maintainer setup
 
@@ -148,9 +168,50 @@ reproducing them locally against the same ref:
 - **Assemble fails** — run the debug and release assembly tasks locally
   with JDK 17; CI uses the Temurin distribution.
 - **Emulator leg fails** — check whether the failure is at boot, install,
-  process-alive, or the fatal-exception count; each stage prints its own
-  line. A process that dies immediately after launch, or a non-zero fatal
-  count, usually reproduces on a local emulator at the same API level.
+  process-alive, the fatal-signal count, or the UI tests; each stage
+  prints its own line. A process that dies immediately after launch, or a
+  non-zero fatal count, usually reproduces on a local emulator at the
+  same API level. `ui tests: FAIL (zero tests executed)` means the
+  instrumentation suite produced no results at all (for example a missing
+  or renamed test source set), not that tests ran and failed.
+- **Coverage fails** — `coverage: FAIL (task)` means the coverage report
+  task itself failed (see the `diag:` lines); `coverage: FAIL
+  (reports=<n>)` means the expected single XML report was not produced.
+  The percentages themselves never fail the job: there is no coverage
+  gate yet, only a printed baseline.
+- **APK budget fails** — each APK line shows bytes and percentage of its
+  budget; `FAIL (missing)` means the expected APK was not produced.
+- **Docs check fails** — the log prints error counts per category
+  (`docs errors [<category>]: <n>`) and nothing else; reproduce locally
+  to see the individual findings.
+- **Binary sanity fails** — `binary sanity: FAIL (lfs-pointer)` means
+  checkout produced Git LFS pointer files instead of real binaries: the
+  private repository adopted LFS without flipping the checkouts to
+  `lfs: true` (see Security rule 7).
+
+### Failure categories (`diag:` lines)
+
+When a Gradle step fails, the log prints one `diag: category=<name>
+matches=<n>` line per matched category — counts only, never the matched
+lines. Use the category to decide where to reproduce locally:
+
+| Category | Likely area |
+|---|---|
+| `dependency-resolution` | A dependency could not be resolved, downloaded, or found |
+| `rate-limited` | A repository returned HTTP 429; usually transient, re-run |
+| `kotlin-compile` | Kotlin compilation errors |
+| `java-compile` | Java compilation errors |
+| `resource-link` | Android resource linking (AAPT) |
+| `manifest-merger` | Android manifest merge conflict |
+| `duplicate-class` | The same class from two libraries |
+| `lint` | Android lint findings |
+| `unit-test` | Unit tests failed |
+| `missing-file` | A required file does not exist |
+| `lfs-pointer` | Git LFS pointer files instead of real binaries (rule 7) |
+| `oom` | Out of memory on the runner |
+| `no-device` | No emulator/device connected for instrumentation tests |
+| `sdk-license` | Android SDK component or licence problem |
+| `unknown` | No known pattern matched; reproduce locally, then consider adding a category |
 
 ## License
 

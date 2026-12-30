@@ -33,7 +33,7 @@ env:
 
 jobs:
   verify:
-    name: Unit tests, lint, assemble
+    name: Unit tests, coverage, lint, assemble
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -50,6 +50,13 @@ jobs:
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           fetch-depth: 1
+          # The private repo uses no Git LFS today (no lfs filters in its
+          # .gitattributes; checked-in binaries are plain git objects).
+          # Keep this explicit: if the private repo ever adopts LFS, flip
+          # every checkout to `lfs: true` in the same change set, or
+          # checkout yields pointer files and the build fails opaquely
+          # (a binary sanity step in the build workflows names it).
+          lfs: false
 
       # Remove the deploy key from the runner before any build code runs:
       # persist-credentials:false keeps it out of git config, but the key
@@ -62,6 +69,21 @@ jobs:
           find "$RUNNER_TEMP" -type f -size -16k -exec grep -l "PRIVATE KEY" {} + 2>/dev/null | while read -r f; do rm -f "$f"; done
           rm -f "$HOME"/.ssh/id_* 2>/dev/null || true
           echo "deploy key removed"
+
+      # Guard: an LFS pointer file where a real binary is expected means
+      # the private repo adopted LFS without flipping `lfs:` above.
+      # Counts only; no file names in the public log.
+      - name: Binary sanity (LFS pointer check)
+        shell: bash
+        run: |
+          POINTERS="$({ grep -rl '^version https://git-lfs.github.com/spec' libs/ 2>/dev/null || true; } | wc -l)"
+          POINTERS="$(echo "$POINTERS" | tr -d ' ')"
+          echo "lfs pointers in libs: ${POINTERS}"
+          if [ "$POINTERS" != "0" ]; then
+            echo "binary sanity: FAIL (lfs-pointer)"
+            exit 1
+          fi
+          echo "binary sanity: PASS"
 
       # Official action, pinned to a full commit SHA (tag v4, resolved
       # against github.com/actions/setup-java).
@@ -83,10 +105,46 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
+          START=$SECONDS
           if ./gradlew --console=plain --no-build-cache :composeApp:testDebugUnitTest :panc-algo:testDebugUnitTest > "$RUNNER_TEMP/unit-tests.log" 2>&1; then
-            echo "unit tests: PASS"
+            echo "unit tests: PASS ($((SECONDS-START))s)"
           else
-            echo "unit tests: FAIL"
+            echo "unit tests: FAIL ($((SECONDS-START))s)"
+            # Diagnosis by category counts only. The captured log is never
+            # printed: matched lines contain private paths/class names.
+            python3 - "$RUNNER_TEMP/unit-tests.log" <<'PY'
+          import re, sys
+
+          CATEGORIES = [
+              ("dependency-resolution", r"Could not (resolve|download|find)"),
+              ("rate-limited", r"\b429\b|Too Many Requests"),
+              ("kotlin-compile", r"^e: |Kotlin compilation"),
+              ("java-compile", r"error: .*\.java|Compilation failed"),
+              ("resource-link", r"AAPT|resource .* not found|failed linking"),
+              ("manifest-merger", r"Manifest merger failed"),
+              ("duplicate-class", r"Duplicate class"),
+              ("lint", r"Lint found"),
+              ("unit-test", r"tests? failed|FAILED$"),
+              ("missing-file", r"No such file|does not exist|FileNotFound"),
+              ("lfs-pointer", r"git-lfs|pointer file"),
+              ("oom", r"OutOfMemoryError|GC overhead"),
+              ("no-device", r"No connected devices"),
+              ("sdk-license", r"license.*not accepted|Failed to install.*SDK"),
+          ]
+          try:
+              text = open(sys.argv[1], errors="replace").read()
+          except OSError:
+              print("diag: category=unknown matches=0")
+              sys.exit(0)
+          hit = False
+          for name, pattern in CATEGORIES:
+              n = sum(1 for line in text.splitlines() if re.search(pattern, line))
+              if n:
+                  print(f"diag: category={name} matches={n}")
+                  hit = True
+          if not hit:
+              print("diag: category=unknown matches=0")
+          PY
             exit 1
           fi
 
@@ -114,23 +172,167 @@ jobs:
           )
           PY
 
+      # Coverage baseline (Phase 1: print percentages only, no gate).
+      # The root (total-variant) XML report is parsed for root-level
+      # counters only; no class or package names ever reach the public
+      # log, and absolute covered/missed counts are not printed either.
+      # A task/parse failure still fails the job (broken coverage config
+      # must not pass silently).
+      - name: Coverage (percentages only)
+        shell: bash
+        run: |
+          START=$SECONDS
+          if ! ./gradlew --console=plain --no-build-cache :koverXmlReport \
+               > "$RUNNER_TEMP/kover.log" 2>&1; then
+            echo "coverage: FAIL (task, $((SECONDS-START))s)"
+            # Diagnosis by category counts only. The captured log is never
+            # printed: matched lines contain private paths/class names.
+            python3 - "$RUNNER_TEMP/kover.log" <<'PY'
+          import re, sys
+
+          CATEGORIES = [
+              ("dependency-resolution", r"Could not (resolve|download|find)"),
+              ("rate-limited", r"\b429\b|Too Many Requests"),
+              ("kotlin-compile", r"^e: |Kotlin compilation"),
+              ("java-compile", r"error: .*\.java|Compilation failed"),
+              ("resource-link", r"AAPT|resource .* not found|failed linking"),
+              ("manifest-merger", r"Manifest merger failed"),
+              ("duplicate-class", r"Duplicate class"),
+              ("lint", r"Lint found"),
+              ("unit-test", r"tests? failed|FAILED$"),
+              ("missing-file", r"No such file|does not exist|FileNotFound"),
+              ("lfs-pointer", r"git-lfs|pointer file"),
+              ("oom", r"OutOfMemoryError|GC overhead"),
+              ("no-device", r"No connected devices"),
+              ("sdk-license", r"license.*not accepted|Failed to install.*SDK"),
+          ]
+          try:
+              text = open(sys.argv[1], errors="replace").read()
+          except OSError:
+              print("diag: category=unknown matches=0")
+              sys.exit(0)
+          hit = False
+          for name, pattern in CATEGORIES:
+              n = sum(1 for line in text.splitlines() if re.search(pattern, line))
+              if n:
+                  print(f"diag: category={name} matches={n}")
+                  hit = True
+          if not hit:
+              print("diag: category=unknown matches=0")
+          PY
+            exit 1
+          fi
+          python3 - <<'PY'
+          import glob, sys
+          import xml.etree.ElementTree as ET
+
+          files = sorted(glob.glob("build/reports/kover/*.xml"))
+          if len(files) != 1:
+              print(f"coverage: FAIL (reports={len(files)})")
+              sys.exit(1)
+          root = ET.parse(files[0]).getroot()
+          out = []
+          for kind in ("LINE", "BRANCH", "INSTRUCTION"):
+              c = root.find(f"counter[@type='{kind}']")
+              if c is None:
+                  out.append(f"{kind.lower()}=n/a")
+                  continue
+              covered, missed = int(c.get("covered", 0)), int(c.get("missed", 0))
+              total = covered + missed
+              pct = (100.0 * covered / total) if total else 0.0
+              out.append(f"{kind.lower()}={pct:.1f}%")
+          print("coverage: " + " ".join(out))
+          PY
+
       - name: Lint
         shell: bash
         run: |
+          START=$SECONDS
           if ./gradlew --console=plain --no-build-cache :composeApp:lintDebug > "$RUNNER_TEMP/lint.log" 2>&1; then
-            echo "lint: PASS"
+            echo "lint: PASS ($((SECONDS-START))s)"
           else
-            echo "lint: FAIL"
+            echo "lint: FAIL ($((SECONDS-START))s)"
+            # Diagnosis by category counts only. The captured log is never
+            # printed: matched lines contain private paths/class names.
+            python3 - "$RUNNER_TEMP/lint.log" <<'PY'
+          import re, sys
+
+          CATEGORIES = [
+              ("dependency-resolution", r"Could not (resolve|download|find)"),
+              ("rate-limited", r"\b429\b|Too Many Requests"),
+              ("kotlin-compile", r"^e: |Kotlin compilation"),
+              ("java-compile", r"error: .*\.java|Compilation failed"),
+              ("resource-link", r"AAPT|resource .* not found|failed linking"),
+              ("manifest-merger", r"Manifest merger failed"),
+              ("duplicate-class", r"Duplicate class"),
+              ("lint", r"Lint found"),
+              ("unit-test", r"tests? failed|FAILED$"),
+              ("missing-file", r"No such file|does not exist|FileNotFound"),
+              ("lfs-pointer", r"git-lfs|pointer file"),
+              ("oom", r"OutOfMemoryError|GC overhead"),
+              ("no-device", r"No connected devices"),
+              ("sdk-license", r"license.*not accepted|Failed to install.*SDK"),
+          ]
+          try:
+              text = open(sys.argv[1], errors="replace").read()
+          except OSError:
+              print("diag: category=unknown matches=0")
+              sys.exit(0)
+          hit = False
+          for name, pattern in CATEGORIES:
+              n = sum(1 for line in text.splitlines() if re.search(pattern, line))
+              if n:
+                  print(f"diag: category={name} matches={n}")
+                  hit = True
+          if not hit:
+              print("diag: category=unknown matches=0")
+          PY
             exit 1
           fi
 
       - name: Assemble debug and release
         shell: bash
         run: |
+          START=$SECONDS
           if ./gradlew --console=plain --no-build-cache :composeApp:assembleDebug :composeApp:assembleRelease > "$RUNNER_TEMP/assemble.log" 2>&1; then
-            echo "assemble: PASS"
+            echo "assemble: PASS ($((SECONDS-START))s)"
           else
-            echo "assemble: FAIL"
+            echo "assemble: FAIL ($((SECONDS-START))s)"
+            # Diagnosis by category counts only. The captured log is never
+            # printed: matched lines contain private paths/class names.
+            python3 - "$RUNNER_TEMP/assemble.log" <<'PY'
+          import re, sys
+
+          CATEGORIES = [
+              ("dependency-resolution", r"Could not (resolve|download|find)"),
+              ("rate-limited", r"\b429\b|Too Many Requests"),
+              ("kotlin-compile", r"^e: |Kotlin compilation"),
+              ("java-compile", r"error: .*\.java|Compilation failed"),
+              ("resource-link", r"AAPT|resource .* not found|failed linking"),
+              ("manifest-merger", r"Manifest merger failed"),
+              ("duplicate-class", r"Duplicate class"),
+              ("lint", r"Lint found"),
+              ("unit-test", r"tests? failed|FAILED$"),
+              ("missing-file", r"No such file|does not exist|FileNotFound"),
+              ("lfs-pointer", r"git-lfs|pointer file"),
+              ("oom", r"OutOfMemoryError|GC overhead"),
+              ("no-device", r"No connected devices"),
+              ("sdk-license", r"license.*not accepted|Failed to install.*SDK"),
+          ]
+          try:
+              text = open(sys.argv[1], errors="replace").read()
+          except OSError:
+              print("diag: category=unknown matches=0")
+              sys.exit(0)
+          hit = False
+          for name, pattern in CATEGORIES:
+              n = sum(1 for line in text.splitlines() if re.search(pattern, line))
+              if n:
+                  print(f"diag: category={name} matches={n}")
+                  hit = True
+          if not hit:
+              print("diag: category=unknown matches=0")
+          PY
             exit 1
           fi
       # No artifact upload step, by design: nothing built from the private
@@ -138,12 +340,31 @@ jobs:
 
       - name: APK size budget
         shell: bash
+        env:
+          # Budgets unchanged. The step also prints each APK as a
+          # percentage of its budget so growth trends are visible in the
+          # public log, and names a missing APK instead of failing in
+          # `stat` with no PASS/FAIL line.
+          DEBUG_BUDGET: "33554432"
+          RELEASE_BUDGET: "26214400"
         run: |
-          DEBUG_BYTES="$(stat -c%s composeApp/build/outputs/apk/debug/composeApp-debug.apk)"
-          RELEASE_BYTES="$(stat -c%s composeApp/build/outputs/apk/release/composeApp-release-unsigned.apk)"
-          echo "debug apk bytes: ${DEBUG_BYTES} (budget 33554432)"
-          echo "release apk bytes: ${RELEASE_BYTES} (budget 26214400)"
-          if [ "$DEBUG_BYTES" -gt 33554432 ] || [ "$RELEASE_BYTES" -gt 26214400 ]; then
+          DEBUG_APK="composeApp/build/outputs/apk/debug/composeApp-debug.apk"
+          RELEASE_APK="composeApp/build/outputs/apk/release/composeApp-release-unsigned.apk"
+          FAIL=0
+          for pair in "debug:${DEBUG_APK}:${DEBUG_BUDGET}" "release:${RELEASE_APK}:${RELEASE_BUDGET}"; do
+            LABEL="${pair%%:*}"; REST="${pair#*:}"
+            APK="${REST%:*}"; BUDGET="${REST##*:}"
+            if [ ! -f "$APK" ]; then
+              echo "${LABEL} apk: FAIL (missing)"
+              FAIL=1
+              continue
+            fi
+            BYTES="$(stat -c%s "$APK")"
+            PCT="$(python3 -c 'import sys; print(f"{100.0*int(sys.argv[1])/int(sys.argv[2]):.1f}")' "$BYTES" "$BUDGET")"
+            echo "${LABEL} apk bytes: ${BYTES} (budget ${BUDGET}, ${PCT}%)"
+            if [ "$BYTES" -gt "$BUDGET" ]; then FAIL=1; fi
+          done
+          if [ "$FAIL" != "0" ]; then
             echo "apk budget: FAIL"
             exit 1
           fi

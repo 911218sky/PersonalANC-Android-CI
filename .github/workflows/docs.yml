@@ -27,6 +27,13 @@ jobs:
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
           fetch-depth: 1
+          # The private repo uses no Git LFS today (no lfs filters in its
+          # .gitattributes; checked-in binaries are plain git objects).
+          # Keep this explicit: if the private repo ever adopts LFS, flip
+          # every checkout to `lfs: true` in the same change set, or
+          # checkout yields pointer files and the build fails opaquely
+          # (a binary sanity step in the build workflows names it).
+          lfs: false
       - name: Remove deploy key from runner
         shell: bash
         run: |
@@ -40,6 +47,12 @@ jobs:
           if python3 tools/check_docs.py > "$RUNNER_TEMP/docs-check.log" 2>&1; then
             echo "docs check: PASS"
           else
+            # Category counts only: check_docs error lines carry file
+            # paths, which must not reach the public log.
+            for cat in link index const inline tools sdk; do
+              N="$(grep -c "^\s*\[$cat\]" "$RUNNER_TEMP/docs-check.log" || true)"
+              echo "docs errors [$cat]: ${N}"
+            done
             echo "docs check: FAIL"
             exit 1
           fi
