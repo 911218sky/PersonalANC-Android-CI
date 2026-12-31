@@ -471,6 +471,9 @@ jobs:
                   ("statusrowtap", "area-row-tap"),
                   ("launch_", "area-launch"),
                   ("statuslist", "area-status-list"),
+                  ("measureuserfield_typing", "area-field-typing"),
+                  ("measureuserfield_clearing", "area-field-clearing"),
+                  ("measureuserfield_whendisabled", "area-field-disabled"),
                   ("measureuserfield", "area-form-field"),
                   ("devicenamescreen", "area-device-name"),
               ):
