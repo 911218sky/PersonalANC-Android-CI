@@ -391,6 +391,17 @@ jobs:
           fi
           echo "apk budget: PASS"
 
+
+      - name: Release isolation (debug agent interface absent)
+        shell: bash
+        run: |
+          if python3 tools/check_release_isolation.py app/build/outputs/apk/release/app-release-unsigned.apk; then
+            echo "release isolation: PASS"
+          else
+            echo "release isolation: FAIL"
+            exit 1
+          fi
+
       # Single writer for deps/wrapper in this run.
       # Save only after a successful assemble (complete dependency set),
       # only on cache miss, only from the default branch. A lost race
@@ -782,6 +793,40 @@ jobs:
             exit 1
           fi
           echo "logcat check: PASS"
+
+
+      - name: Agent ADB control smoke (debug interface)
+        shell: bash
+        run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          agent() {
+            "$ADB" shell am broadcast -a com.nycu.personalanc.AGENT -p "$PACKAGE" "$@" 2>/dev/null | tr -d '\r'
+          }
+          check() {
+            LABEL="$1"; NEEDLE="$2"; OUT="$3"
+            if echo "$OUT" | grep -q "$NEEDLE"; then
+              echo "agent $LABEL: PASS"
+            else
+              echo "agent $LABEL: FAIL"
+              exit 1
+            fi
+          }
+          check ping '"ok":true' "$(agent --es cmd ping)"
+          check nav-eq '"ok":true' "$(agent --es cmd nav --es screen eq)"
+          sleep 2
+          check state-eq 'eq' "$(agent --es cmd state)"
+          check mock-on '"ok":true' "$(agent --es cmd mock --es state on)"
+          check mock-connect '"ok":true' "$(agent --es cmd mock_connect)"
+          check burn-sim '"ok":true' "$(agent --es cmd burn_sim --es scenario normal)"
+          OK=""
+          for _ in $(seq 1 20); do
+            if agent --es cmd state | grep -q 'Success'; then OK=yes; break; fi
+            sleep 1
+          done
+          if [ -z "$OK" ]; then echo "agent burn-sim success: FAIL"; exit 1; fi
+          echo "agent burn-sim success: PASS"
+          check mock-off '"ok":true' "$(agent --es cmd mock --es state off)"
+          check back '"ok":true' "$(agent --es cmd back)"
 
       - name: Instrumentation UI tests
         shell: bash
