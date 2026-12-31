@@ -43,7 +43,7 @@ jobs:
       - name: Check out private source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: 911218sky/PersonalANC-KMP
+          repository: 911218sky/PersonalANC-Android
           ref: ${{ inputs.ref }}
           # Read-only deploy key, stored as an Actions secret. It is passed
           # only to this step and is never echoed.
@@ -126,7 +126,7 @@ jobs:
         run: |
           chmod +x ./gradlew
           START=$SECONDS
-          if ./gradlew --console=plain --no-build-cache :composeApp:testDebugUnitTest :panc-algo:testDebugUnitTest > "$RUNNER_TEMP/unit-tests.log" 2>&1; then
+          if ./gradlew --console=plain --no-build-cache :app:testDebugUnitTest :panc-algo:testDebugUnitTest > "$RUNNER_TEMP/unit-tests.log" 2>&1; then
             echo "unit tests: PASS ($((SECONDS-START))s)"
           else
             echo "unit tests: FAIL ($((SECONDS-START))s)"
@@ -268,7 +268,7 @@ jobs:
         shell: bash
         run: |
           START=$SECONDS
-          if ./gradlew --console=plain --no-build-cache :composeApp:lintDebug > "$RUNNER_TEMP/lint.log" 2>&1; then
+          if ./gradlew --console=plain --no-build-cache :app:lintDebug > "$RUNNER_TEMP/lint.log" 2>&1; then
             echo "lint: PASS ($((SECONDS-START))s)"
           else
             echo "lint: FAIL ($((SECONDS-START))s)"
@@ -315,7 +315,7 @@ jobs:
         shell: bash
         run: |
           START=$SECONDS
-          if ./gradlew --console=plain --no-build-cache :composeApp:assembleDebug :composeApp:assembleRelease > "$RUNNER_TEMP/assemble.log" 2>&1; then
+          if ./gradlew --console=plain --no-build-cache :app:assembleDebug :app:assembleRelease > "$RUNNER_TEMP/assemble.log" 2>&1; then
             echo "assemble: PASS ($((SECONDS-START))s)"
           else
             echo "assemble: FAIL ($((SECONDS-START))s)"
@@ -369,8 +369,8 @@ jobs:
           DEBUG_BUDGET: "33554432"
           RELEASE_BUDGET: "26214400"
         run: |
-          DEBUG_APK="composeApp/build/outputs/apk/debug/composeApp-debug.apk"
-          RELEASE_APK="composeApp/build/outputs/apk/release/composeApp-release-unsigned.apk"
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
           FAIL=0
           for pair in "debug:${DEBUG_APK}:${DEBUG_BUDGET}" "release:${RELEASE_APK}:${RELEASE_BUDGET}"; do
             LABEL="${pair%%:*}"; REST="${pair#*:}"

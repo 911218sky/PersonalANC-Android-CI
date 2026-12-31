@@ -53,7 +53,7 @@ jobs:
       - name: Check out private source repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: 911218sky/PersonalANC-KMP
+          repository: 911218sky/PersonalANC-Android
           ref: ${{ inputs.ref }}
           ssh-key: ${{ secrets.SOURCE_REPO_DEPLOY_KEY }}
           persist-credentials: false
@@ -128,7 +128,7 @@ jobs:
         run: |
           chmod +x ./gradlew
           START=$SECONDS
-          if ./gradlew --console=plain --no-build-cache :composeApp:assembleDebug > "$RUNNER_TEMP/assemble-debug.log" 2>&1; then
+          if ./gradlew --console=plain --no-build-cache :app:assembleDebug > "$RUNNER_TEMP/assemble-debug.log" 2>&1; then
             echo "assembleDebug: PASS ($((SECONDS-START))s)"
           else
             echo "assembleDebug: FAIL ($((SECONDS-START))s)"
@@ -284,7 +284,7 @@ jobs:
         run: |
           ADB="$ANDROID_HOME/platform-tools/adb"
           EMULATOR="$ANDROID_HOME/emulator/emulator"
-          APK="$(find composeApp/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          APK="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
           if [ -z "$APK" ]; then
             echo "apk lookup: FAIL"
             exit 1
@@ -400,7 +400,7 @@ jobs:
         shell: bash
         run: |
           START=$SECONDS
-          if ./gradlew --console=plain --no-build-cache :composeApp:connectedDebugAndroidTest > "$RUNNER_TEMP/ui-tests.log" 2>&1; then
+          if ./gradlew --console=plain --no-build-cache :app:connectedDebugAndroidTest > "$RUNNER_TEMP/ui-tests.log" 2>&1; then
             echo "ui tests: PASS ($((SECONDS-START))s)"
           else
             echo "ui tests: FAIL ($((SECONDS-START))s)"
@@ -457,7 +457,7 @@ jobs:
 
           totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
           files = glob.glob(
-              "composeApp/build/outputs/androidTest-results/**/TEST-*.xml",
+              "app/build/outputs/androidTest-results/**/TEST-*.xml",
               recursive=True,
           )
           # Failure/skipped diagnosis by category counts only. Test

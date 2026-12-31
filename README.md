@@ -1,12 +1,12 @@
-# PersonalANC-KMP-CI
+# PersonalANC-Android-CI
 
 > **CI harness only — proprietary, not open source.** This public
 > repository contains only GitHub Actions workflows that build and test
-> a private project (PersonalANC-KMP). It is public solely to run
+> a private project (PersonalANC-Android). It is public solely to run
 > GitHub Actions. No application source code is in this repository,
 > and nothing here is offered for reuse. See "License" below.
 
-> 中文摘要：這是 PersonalANC-KMP 的公開 CI 驗證工具（保留全部權利，非開源），
+> 中文摘要：這是 PersonalANC-Android 的公開 CI 驗證工具（保留全部權利，非開源），
 > 只含 workflow，不含應用源碼。公開僅為使用 GitHub Actions；
 > build 只能由維護者手動觸發，不上傳任何 artifact，log 只印 pass/fail 與彙總數字。
 
