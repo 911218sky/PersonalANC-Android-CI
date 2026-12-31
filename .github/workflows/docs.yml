@@ -49,7 +49,7 @@ jobs:
           else
             # Category counts only: check_docs error lines carry file
             # paths, which must not reach the public log.
-            for cat in link index const inline tools sdk; do
+            for cat in link index const inline tools sdk android-only; do
               N="$(grep -c "^\s*\[$cat\]" "$RUNNER_TEMP/docs-check.log" || true)"
               echo "docs errors [$cat]: ${N}"
             done
