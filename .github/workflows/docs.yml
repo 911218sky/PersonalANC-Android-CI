@@ -29,7 +29,7 @@ jobs:
           fetch-depth: 1
           # The private repo tracks documentation PDFs with Git LFS;
           # no build input is an LFS file, and builds/docs never read the
-          # PDFs, so checkout skips LFS on purpose (README rule 7). If a
+          # PDFs, so checkout skips LFS on purpose. If a
           # build binary ever becomes an LFS file, flip every checkout to
           # `lfs: true` in the same change set; the binary sanity step in
           # build workflows names pointer files in libs/ meanwhile.

@@ -1,4 +1,4 @@
-# Manual verification harness. See README.md for the security rules that
+# Manual verification harness. Principles (see README.md)
 # shape this workflow (manual trigger only, no artifacts, minimal logs,
 # no source-derived caching, third-party actions pinned to full SHAs).
 name: Emulator smoke
@@ -45,7 +45,7 @@ jobs:
     env:
       PROFILE: pixel_6
       # System image revision pins (keep emulator.yml/full.yml in sync;
-      # bump procedure in README Troubleshooting).
+      # bump when a newer revision is needed).
       SYSIMG_REVISION: ${{ (matrix.api-level == 26 && '16') || (matrix.api-level == 30 && '16') || (matrix.api-level == 34 && '14') || (matrix.api-level == 36 && '7') }}
       PACKAGE: com.nycu.personalanc
       ACTIVITY: com.nycu.personalanc/.MainActivity
@@ -60,7 +60,7 @@ jobs:
           fetch-depth: 1
           # The private repo tracks documentation PDFs with Git LFS;
           # no build input is an LFS file, and builds/docs never read the
-          # PDFs, so checkout skips LFS on purpose (README rule 7). If a
+          # PDFs, so checkout skips LFS on purpose. If a
           # build binary ever becomes an LFS file, flip every checkout to
           # `lfs: true` in the same change set; the binary sanity step in
           # build workflows names pointer files in libs/ meanwhile.
@@ -99,7 +99,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Public-content cache only (README security rule 4): Gradle
+      # Public-content cache only: Gradle
       # distribution + public dependency modules. Never build cache,
       # compiled classes, transforms, or the whole ~/.gradle.
       - name: Restore Gradle distribution cache
@@ -183,7 +183,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           echo "kvm: ready"
 
-      # System image cache (API 26/36 endpoints only; README rule 4).
+      # System image cache (API 26/36 endpoints only).
       # Public Google system image only: no AVD, snapshot, or userdata.
       - name: Restore system image cache
         if: ${{ matrix.api-level == 26 || matrix.api-level == 36 }}
@@ -215,7 +215,7 @@ jobs:
           # package.xml revision matches the pin; otherwise download
           # into ~/ci-cache (the cache path) and hard-link into the SDK
           # root for avdmanager. Only the public system image directory
-          # is ever cached (README rule 4); AVD/userdata never are.
+          # is ever cached; AVD/userdata never are.
           CACHED="$HOME/ci-cache/android/system-images/android-${API_LEVEL}/google_apis/x86_64"
           DEST="$ANDROID_HOME/system-images/android-${API_LEVEL}/google_apis/x86_64"
           REV_OK=0
@@ -555,7 +555,7 @@ jobs:
       # Kill the emulator here, not via an EXIT trap in the boot step:
       # the trap would fire when that step's shell exits, before the
       # instrumentation step runs. always() also cleans up after failures.
-      # Single writer for deps/wrapper in this run (README rule 4).
+      # Single writer for deps/wrapper in this run.
       # Save only after a successful assemble (complete dependency set),
       # only on cache miss, only from the default branch. A lost race
       # against another run is harmless: cache entries are immutable

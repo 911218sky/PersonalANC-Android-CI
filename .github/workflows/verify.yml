@@ -1,4 +1,4 @@
-# Manual verification harness. See README.md for the security rules that
+# Manual verification harness. Principles (see README.md)
 # shape this workflow (manual trigger only, no artifacts, minimal logs,
 # no source-derived caching, third-party actions pinned to full SHAs).
 name: Verify
@@ -52,7 +52,7 @@ jobs:
           fetch-depth: 1
           # The private repo tracks documentation PDFs with Git LFS;
           # no build input is an LFS file, and builds/docs never read the
-          # PDFs, so checkout skips LFS on purpose (README rule 7). If a
+          # PDFs, so checkout skips LFS on purpose. If a
           # build binary ever becomes an LFS file, flip every checkout to
           # `lfs: true` in the same change set; the binary sanity step in
           # build workflows names pointer files in libs/ meanwhile.
@@ -89,14 +89,14 @@ jobs:
       # against github.com/actions/setup-java).
       # Deliberately NO `cache:` input: setup-java's Gradle cache
       # persists source-derived artifacts. Public-content caching is
-      # done with narrow actions/cache paths instead (README rule 4).
+      # done with narrow actions/cache paths instead.
       - name: Set up JDK 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
 
-      # Public-content cache only (README security rule 4): Gradle
+      # Public-content cache only: Gradle
       # distribution + public dependency modules. Never build cache,
       # compiled classes, transforms, or the whole ~/.gradle.
       - name: Restore Gradle distribution cache
@@ -120,7 +120,7 @@ jobs:
       # Gradle output is captured to a temp file and never printed: public
       # logs must not contain class names, test names, or source paths.
       # Only a PASS/FAIL line is emitted. Reproduce failures locally with
-      # the same command (see README "Troubleshooting").
+      # the same command.
       - name: Unit tests
         shell: bash
         run: |
@@ -391,7 +391,7 @@ jobs:
           fi
           echo "apk budget: PASS"
 
-      # Single writer for deps/wrapper in this run (README rule 4).
+      # Single writer for deps/wrapper in this run.
       # Save only after a successful assemble (complete dependency set),
       # only on cache miss, only from the default branch. A lost race
       # against another run is harmless: cache entries are immutable

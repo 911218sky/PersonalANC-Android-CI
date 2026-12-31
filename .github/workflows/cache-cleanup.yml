@@ -1,6 +1,6 @@
 # Scheduled cache housekeeping. The ONLY scheduled workflow in this
 # repository: it never checks out the private source, uses no deploy
-# key, and runs no project code. See README.md security rule 1.
+# key, and runs no project code. See README.md.
 name: Cache cleanup
 
 "on":
