@@ -493,8 +493,27 @@ jobs:
                   return "process"
               return "other"
 
+          def reason(text):
+              s = text.lower()
+              for marker, label in (
+                  ("scrolltoindex", "reason-scroll-index"),
+                  ("scrolltonode", "reason-scroll-node"),
+                  ("scrollto", "reason-scroll"),
+                  ("assertisdisplayed", "reason-not-displayed"),
+                  ("waituntil", "reason-wait-timeout"),
+                  ("no node", "reason-node-not-found"),
+                  ("failed to perform click", "reason-click"),
+                  ("assumption", "reason-assumption"),
+                  ("timed out", "reason-timeout"),
+                  ("timeout", "reason-timeout"),
+              ):
+                  if marker in s:
+                      return label
+              return "reason-other"
+
           fail_cats = {}
           skip_cats = {}
+          fail_reasons = {}
           for path in files:
               root = ET.parse(path).getroot()
               for key in totals:
@@ -510,6 +529,9 @@ jobs:
                           )
                           cat = classify(text)
                           cats[cat] = cats.get(cat, 0) + 1
+                          if cats is fail_cats:
+                              r = reason(text)
+                              fail_reasons[r] = fail_reasons.get(r, 0) + 1
           print(
               "ui test summary: "
               f"files={len(files)} tests={totals['tests']} "
@@ -519,6 +541,9 @@ jobs:
           if fail_cats:
               print("ui failure categories: " + " ".join(
                   f"{k}={fail_cats[k]}" for k in sorted(fail_cats)))
+          if fail_reasons:
+              print("ui failure reasons: " + " ".join(
+                  f"{k}={fail_reasons[k]}" for k in sorted(fail_reasons)))
           if skip_cats:
               print("ui skipped categories: " + " ".join(
                   f"{k}={skip_cats[k]}" for k in sorted(skip_cats)))
